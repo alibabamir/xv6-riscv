@@ -90,6 +90,17 @@ CFLAGS += -fno-pie -nopie
 endif
 
 LDFLAGS = -z max-page-size=4096
+SCHEDULER ?= RR
+
+ifeq ($(SCHEDULER),RR)
+CFLAGS += -DSCHED_RR
+else ifeq ($(SCHEDULER),MLFQ)
+CFLAGS += -DSCHED_MLFQ
+else ifeq ($(SCHEDULER),CFS)
+CFLAGS += -DSCHED_CFS
+else
+$(error Unknown scheduler: $(SCHEDULER))
+endif
 
 $K/kernel: $(OBJS) $K/kernel.ld
 	$(LD) $(LDFLAGS) -T $K/kernel.ld -o $K/kernel $(OBJS) 

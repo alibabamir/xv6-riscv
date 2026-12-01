@@ -125,6 +125,14 @@ found:
   p->pid = allocpid();
   p->state = USED;
 
+
+// Initial MLFQ values
+  p->queue_level = MLFQ_Q2;
+  p->queue_enter_tick = 0;
+  p->waiting_ticks = 0;
+  p->burst_time = 2;
+  p->confidence = 50;
+  p->quantum_ticks = 0;
   // Allocate a trapframe page.
   if ((p->trapframe = (struct trapframe *)kalloc()) == 0) {
     freeproc(p);
@@ -225,6 +233,7 @@ userinit(void)
 
   p->cwd = namei("/");
 
+  p->queue_level = MLFQ_Q0;
   p->state = RUNNABLE;
 
   release(&p->lock);
@@ -290,7 +299,9 @@ kfork(void)
   safestrcpy(np->name, p->name, sizeof(p->name));
 
   pid = np->pid;
-
+// The child created by init runs the shell
+  if(p == initproc)
+    np->queue_level = MLFQ_Q0;
   release(&np->lock);
 
   acquire(&wait_lock);
@@ -425,49 +436,136 @@ kwait(uint64 addr)
 //  - swtch to start running that process.
 //  - eventually that process transfers control
 //    via swtch back to the scheduler.
+
+#ifdef SCHED_MLFQ
+
+int
+mlfq_timer_tick(void)
+{
+  struct proc *p = myproc();
+
+  if(p == 0)
+    return 0;
+
+  int should_yield = 0;
+
+  acquire(&p->lock);
+
+  if(p->queue_level == MLFQ_Q0){
+
+    p->quantum_ticks++;
+
+    if(p->quantum_ticks >= RR_QUANTUM){
+      p->quantum_ticks = 0;
+      should_yield = 1;
+    }
+
+  } else {
+    // Temporary behavior for Q1 and Q2
+    // Will be replaced by SJF and FCFS rules
+    should_yield = 1;
+  }
+
+  release(&p->lock);
+
+  return should_yield;
+}
+
+#endif
+
 void
 scheduler(void)
 {
   struct proc *p;
   struct cpu *c = mycpu();
-
   c->proc = 0;
-  for (;;) {
-    // The most recent process to run may have had interrupts
-    // turned off; enable them to avoid a deadlock if all
-    // processes are waiting. Then turn them back off
-    // to avoid a possible race between an interrupt
-    // and wfi.
+
+#ifdef SCHED_MLFQ
+  int last_rr = -1;
+#endif
+
+  for(;;){
     intr_on();
     intr_off();
 
     int found = 0;
-    for (p = proc; p < &proc[NPROC]; p++) {
+
+#ifdef SCHED_MLFQ
+
+    // Search queues from highest to lowest priority
+    for(int level = MLFQ_Q0;
+        level <= MLFQ_Q2 && !found;
+        level++){
+
+      int start = 0;
+
+      // Round Robin: start after the last selected process
+      if(level == MLFQ_Q0)
+        start = (last_rr + 1) % NPROC;
+
+      for(int i = 0; i < NPROC; i++){
+        int index = (start + i) % NPROC;
+        p = &proc[index];
+
+        acquire(&p->lock);
+
+        if(p->state == RUNNABLE &&
+           p->queue_level == level){
+
+          if(level == MLFQ_Q0)
+            last_rr = index;
+
+          p->waiting_ticks = 0;
+          p->quantum_ticks = 0;
+
+          p->state = RUNNING;
+          c->proc = p;
+
+          swtch(&c->context, &p->context);
+
+          mycpu()->intena = 0;
+          c->proc = 0;
+
+          found = 1;
+        }
+
+        release(&p->lock);
+
+        if(found)
+          break;
+      }
+    }
+
+#else
+
+    // Original Round Robin scheduler
+    for(p = proc; p < &proc[NPROC]; p++){
       acquire(&p->lock);
-      if (p->state == RUNNABLE) {
-        // Switch to chosen process.  It is the process's job
-        // to release its lock and then reacquire it
-        // before jumping back to us.
+
+      if(p->state == RUNNABLE){
         p->state = RUNNING;
         c->proc = p;
+
         swtch(&c->context, &p->context);
 
-        // Don't re-enable interrupts on release.
         mycpu()->intena = 0;
-
-        // Process is done running for now.
-        // It should have changed its p->state before coming back.
         c->proc = 0;
+
         found = 1;
       }
+
       release(&p->lock);
     }
-    if (found == 0) {
-      // nothing to run; stop running on this core until an interrupt.
+
+#endif
+
+    if(found == 0)
       asm volatile("wfi");
-    }
   }
 }
+
+    // The most recent process to run may have had interrupts
+        // Don't re-enable interrupts 
 
 // Switch to scheduler.  Must hold only p->lock
 // and have changed proc->state. Saves and restores

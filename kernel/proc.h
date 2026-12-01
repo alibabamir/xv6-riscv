@@ -75,6 +75,12 @@ struct trapframe {
   /* 272 */ uint64 t5;
   /* 280 */ uint64 t6;
 };
+#define MLFQ_Q0 0
+#define MLFQ_Q1 1
+#define MLFQ_Q2 2
+
+#define RR_QUANTUM 5
+#define AGING_TICKS 800
 
 enum procstate { UNUSED, USED, SLEEPING, RUNNABLE, RUNNING, ZOMBIE };
 
@@ -88,7 +94,13 @@ struct proc {
   int killed;           // If non-zero, have been killed
   int xstate;           // Exit status to be returned to parent's wait
   int pid;              // Process ID
-
+   // MLFQ scheduling information
+  int queue_level;
+  uint queue_enter_tick;
+  uint waiting_ticks;
+  int burst_time;
+  int confidence;
+  int quantum_ticks;
   // wait_lock must be held when using this:
   struct proc *parent; // Parent process
 
